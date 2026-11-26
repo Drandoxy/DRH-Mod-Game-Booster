@@ -1,0 +1,6 @@
+*.zip
+/game_booster-*.json
+/__pycache__/
+*.pyc
+/data/
+/dist/
