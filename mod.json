@@ -2,7 +2,7 @@
   "id": "game_booster",
   "name": "Game Booster",
   "description": "Memory cleanup, leftover cleanup, freeing old map graphics, and FPS Booster for smooth big fights.",
-  "version": "0.9.4",
+  "version": "0.9.10",
   "author": "Drandox",
   "api": "1.5.0",
   "drh": "18",

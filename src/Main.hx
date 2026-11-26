@@ -40,13 +40,27 @@ class Main extends Mod {
 	/** Memory in use right after the last cleanup: the next one runs only once 150 MB more has piled up. */
 	var cleanedAt = -1.;
 	var skipped = 0;
-	/** Releases the art of dungeon areas not used for a while when memory is high (see CacheTrim). */
+	/** Keeps memory under the chosen limit by releasing the art of dungeon areas not played for a while (see CacheTrim). */
 	var trim:CacheTrim;
+	/** The floor being played, to see its victory screen; null in town and while loading. */
+	var floor:Floor;
+	/** Whether this floor's victory screen was already used for the memory limit (once per floor). */
+	var victoryDone = false;
+	var victoryReported = false;
+	/** How many ending screens were seen, for an occasional log line. */
+	var endings = 0;
 
 	override public function init(context:Context):Void {
 		ctx = context;
-		subscriptions.push(ctx.onFloorEnter(function(_:Floor) loaded()));
-		subscriptions.push(ctx.onTownEnter(loaded));
+		subscriptions.push(ctx.onFloorEnter(function(entered:Floor) {
+			floor = entered;
+			loaded();
+		}));
+		subscriptions.push(ctx.onFloorExit(function(_:Floor) floor = null));
+		subscriptions.push(ctx.onTownEnter(function() {
+			floor = null;
+			loaded();
+		}));
 		booster = new FpsBooster(ctx);
 		var boost = ctx.settings.flag("fpsBooster", "FPS Booster",
 			"Much more FPS in fights: skill effects and ultimates are drawn without their glow, blur and shadow layers. Text stays as it is.", true);
@@ -59,8 +73,8 @@ class Main extends Mod {
 		booster.set(boost.value);
 		subscriptions.push(boost.onChange(booster.set));
 		trim = new CacheTrim(ctx);
-		var trimChoice = ctx.settings.choice("cacheTrim", "Free old map graphics when RAM use is",
-			"Farm for hours without going back to town: once the game uses more memory than this, the stored graphics of maps you have not played for 5 floors are freed. Maps you return to simply load again.",
+		var trimChoice = ctx.settings.choice("cacheTrim", "Free old map graphics at",
+			"Farm for hours without going back to town: memory is kept under this limit by freeing the stored graphics of maps you are not playing, oldest first, after loading, on the victory screen or the exit countdown (never mid-fight). Maps you return to simply load again.",
 			CacheTrim.CHOICES, "1200");
 		trim.set(trimChoice.value);
 		subscriptions.push(trimChoice.onChange(trim.set));
@@ -80,6 +94,7 @@ class Main extends Mod {
 	}
 
 	function loaded():Void {
+		victoryDone = false;
 		due = true;
 		sweepDue = true;
 		dueAt = openfl.Lib.getTimer();
@@ -97,6 +112,8 @@ class Main extends Mod {
 		booster.tick();
 		if (sweepDue)
 			safeCollect();
+		else
+			checkVictory();
 		if (!due)
 			return;
 		due = false;
@@ -133,11 +150,63 @@ class Main extends Mod {
 		return facade.assetRepository != null && (@:privateAccess facade.assetRepository.mPendingLoads).size > 0;
 	}
 
+	/**
+	 * The memory limit never collects during play (a collection is a short pause, felt as a stutter). Besides right
+	 * after loading, the only other moment is the floor's ending: the victory screen (while it plays the game waits
+	 * for the server) or the 5 second countdown after the exit door. Checked every frame (a few field reads) so the
+	 * collection starts as soon as it appears; used once per floor.
+	 */
+	function checkVictory():Void {
+		if (floor == null || victoryDone || trim == null || trim.limit() <= 0)
+			return;
+		var screen = endingScreen();
+		if (screen == null)
+			return;
+		victoryDone = true;
+		endings++;
+		var usage = Gc.memInfo64(Gc.MEM_INFO_USAGE);
+		var over = trim.wanted(usage);
+		if (!over && (endings <= 3 || endings % 50 == 0))
+			ctx.log("memory limit: " + screen + " seen (" + endings + " so far), " + Math.round(usage / 1048576) + " MB in use, under the limit");
+		if (over)
+			cleanedAt = trim.fit(usage, collectNow, screen);
+	}
+
+	/** "victory screen" or "floor countdown" while one shows, else null. */
+	function endingScreen():String {
+		try {
+			var game:distributedObjects.DistributedDungeonFloor = @:privateAccess floor.floor;
+			var gui:dr_floor.FloorEndingGui = game == null ? null : @:privateAccess game.mFloorEndingGui;
+			if (gui == null)
+				return null;
+			var victory = @:privateAccess gui.mVictoryRenderer;
+			if (victory != null && victory.clip != null && victory.clip.visible)
+				return "victory screen";
+			var countdown = @:privateAccess gui.mCountdownRenderer;
+			if (countdown != null && countdown.clip != null && countdown.clip.visible)
+				return "floor countdown";
+			return null;
+		} catch (error:Dynamic) {
+			victoryDone = true;
+			if (!victoryReported) {
+				victoryReported = true;
+				ctx.log("memory limit: floor ending screen unreadable, only the after-loading moment is used: " + Std.string(error));
+			}
+			return null;
+		}
+	}
+
+	/** A full collection; returns the memory in use after it. */
+	function collectNow():Float {
+		Gc.run(true);
+		return Gc.memInfo64(Gc.MEM_INFO_USAGE);
+	}
+
 	function safeCollect():Void {
 		var now = openfl.Lib.getTimer();
-		// With Floor Sweep on it does the memory cleanup; only the cache trim (if on) still waits for idle here.
+		// With Floor Sweep on it does the memory cleanup; only the memory limit (if on) still waits for idle here.
 		var sweep = ctx.isActive("floor_sweep");
-		if (sweep && (trim == null || !trim.wanted(Gc.memInfo64(Gc.MEM_INFO_CURRENT)))) {
+		if (sweep && (trim == null || !trim.wanted(Gc.memInfo64(Gc.MEM_INFO_USAGE)))) {
 			sweepDue = false;
 			return;
 		}
@@ -161,13 +230,17 @@ class Main extends Mod {
 		if (now - idleSince < 1000)
 			return;
 		sweepDue = false;
-		var before = Gc.memInfo64(Gc.MEM_INFO_CURRENT);
-		var trimmed = trim != null && trim.wanted(before) ? trim.trim() : 0;
-		if (sweep && trimmed == 0)
+		var before = Gc.memInfo64(Gc.MEM_INFO_USAGE);
+		// Above the limit: old maps are freed and collected right here (fit runs the collections).
+		if (trim != null && trim.wanted(before)) {
+			cleanedAt = trim.fit(before, collectNow, "after loading");
+			return;
+		}
+		if (sweep)
 			return;
 		// Little piled up since the last cleanup: skip it (it costs a short pause); the game's own minor
-		// collections keep up. After a trim the collection always runs, to actually free the released art.
-		if (trimmed == 0 && cleanedAt >= 0 && before - cleanedAt < 150 * 1048576) {
+		// collections keep up.
+		if (cleanedAt >= 0 && before - cleanedAt < 150 * 1048576) {
 			skipped++;
 			return;
 		}
@@ -175,8 +248,6 @@ class Main extends Mod {
 		Gc.run(true);
 		collections++;
 		cleanedAt = Gc.memInfo64(Gc.MEM_INFO_USAGE);
-		if (trimmed > 0)
-			ctx.log("cache trim freed: " + Math.round(before / 1048576) + " -> " + Math.round(cleanedAt / 1048576) + " MB in use");
 		if (collections <= 3 || collections % 20 == 0)
 			ctx.log("cleanup " + collections + " after loading (" + skipped + " skipped, little to free): " + Math.round(before / 1048576) + " -> " + Math.round(Gc.memInfo64(Gc.MEM_INFO_USAGE) / 1048576)
 				+ " MB in use, " + Math.round((haxe.Timer.stamp() - start) * 1000) + " ms");

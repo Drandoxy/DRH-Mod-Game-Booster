@@ -3,38 +3,48 @@ package mods.game_booster;
 import mods.api.Context;
 
 /**
- * Dungeon art cache trim: the game keeps every dungeon art library it has ever loaded (ground and props of each
- * castle, jurassic and nordic area) for the whole session, about 20-60 MB each once decoded. When memory in use is
- * above the chosen limit, the libraries of areas the game has not used for the last few floors are released, so
- * long farming runs do not need a trip to town to free memory.
+ * Memory limit ("Free old map graphics at"): the game keeps every dungeon art library it has ever loaded (ground
+ * and props of each castle, jurassic and nordic area) for the whole session, about 20-60 MB each once decoded. When
+ * memory in use is above the chosen limit, the libraries of areas not played for a while are released and the
+ * memory is collected, so long farming runs stay under the limit without a trip to town.
  *
- * "Not used" is the game's own record: it stamps every area key (the area, and "props:"/"prop:" + area for props
- * borrowed by other areas) with the floor generation that last needed it. An area is released only when none of
- * its keys was used in the last FLOORS_UNUSED floors and it is not the current or requested floor area. Shared,
- * boss, UI, hero, icon and effect libraries are never touched.
+ * "Not played" is the game's own record: it stamps every area key (the area, and "props:"/"prop:" + area for props
+ * borrowed by other areas) with the floor generation that last needed it. First the areas unused for the current
+ * window of floors go (10 to start with); if memory is still above the limit, every area but the current and
+ * requested one goes, and the next time starts from a shorter window (10, 5, 2, 0 floors). When memory stays well
+ * under the limit the window grows back, so maps played in rotation are not reloaded more than needed. Shared,
+ * boss, UI, hero, icon and effect libraries are never touched: what those need cannot be freed here.
  *
  * Releasing goes through the game's and the library's own paths: the cached SwfAsset entries are dropped with
  * assetRepository.removeFromCache (what the game does for intro movies), the library is unloaded (its class
  * bindings and cached pictures go) and taken out of the library registries. Nothing is destroyed: objects still
  * on screen keep working with what they hold. When the area is needed again the game loads it from disk as on
- * the first visit. Runs only once loading has finished (the same moment as the memory cleanup).
+ * the first visit. Runs only at quiet moments chosen by Main: right after a load, or on the victory screen / exit countdown.
  */
 class CacheTrim {
 	public static final CHOICES:Array<Dynamic> = [
 		{value: "off", label: "Never"},
-		{value: "1000", label: "Above 1.0 GB"},
-		{value: "1200", label: "Above 1.2 GB"},
-		{value: "1400", label: "Above 1.4 GB"},
-		{value: "1600", label: "Above 1.6 GB"},
-		{value: "1800", label: "Above 1.8 GB"},
-		{value: "2000", label: "Above 2.0 GB"}
+		{value: "1000", label: "1.0 GB RAM"},
+		{value: "1200", label: "1.2 GB RAM"},
+		{value: "1400", label: "1.4 GB RAM"},
+		{value: "1600", label: "1.6 GB RAM"},
+		{value: "1800", label: "1.8 GB RAM"},
+		{value: "2000", label: "2.0 GB RAM"}
 	];
-	static inline final FLOORS_UNUSED = 5;
+	/** Floors an area must have gone unused before it is released, longest first; 0 = every area but the current one. */
+	static final WINDOWS = [10, 5, 2, 0];
 	static final AREAS = ["castle", "jurassic", "nordic"];
+	static inline final MB = 1048576.0;
 
 	var ctx:Context;
 	var limitMB = 0;
 	var reported = false;
+	/** The window to start from (index in WINDOWS): moves shorter when 10 floors is not enough, back when there is room. */
+	var step = 0;
+	/** Areas released by the last trim() call, for the log. */
+	var lastAreas:Array<String> = [];
+	var fits = 0;
+	var overReported = false;
 	public var released = 0;
 
 	public function new(ctx:Context) {
@@ -44,16 +54,63 @@ class CacheTrim {
 	public function set(value:String):Void {
 		var n = Std.parseInt(value);
 		limitMB = n == null ? 0 : n;
+		step = 0;
+		overReported = false;
 	}
 
-	/** True when trimming is on and memory in use is above the limit. */
+	/** The limit in bytes, 0 when off. */
+	public function limit():Float {
+		return limitMB * MB;
+	}
+
+	/** True when the limit is on and memory in use is above it. */
 	public function wanted(memoryBytes:Float):Bool {
-		return limitMB > 0 && memoryBytes > limitMB * 1048576.0;
+		return limitMB > 0 && memoryBytes > limitMB * MB;
 	}
 
-	/** Releases the art of areas unused for a while; returns how many libraries were released. */
-	public function trim():Int {
+	/**
+	 * Brings memory back under the limit: releases areas unused for the current window and collects; if still
+	 * above, releases every area but the current one and collects again. `collect` runs a full collection and
+	 * returns the memory in use after it. Returns the memory in use at the end.
+	 */
+	public function fit(before:Float, collect:Void->Float, where:String):Float {
+		var window = WINDOWS[step];
+		var count = trim(window);
+		var areas = lastAreas.copy();
+		var after = collect();
+		var passes = 1;
+		if (after > limit() && window > 0) {
+			// Not enough: go straight to "everything but the current area" now, and start shorter next time.
+			step = Std.int(Math.min(step + 1, WINDOWS.length - 1));
+			var more = trim(0);
+			if (more > 0) {
+				count += more;
+				for (area in lastAreas)
+					if (areas.indexOf(area) < 0)
+						areas.push(area);
+				after = collect();
+				passes++;
+			}
+		} else if (after < limit() - 250 * MB && step > 0) {
+			step--;
+		}
+		fits++;
+		var over = after > limit();
+		if (count > 0 || fits <= 3 || fits % 20 == 0 || (over && !overReported))
+			ctx.log("memory limit " + limitMB + " MB (" + where + "): " + Math.round(before / MB) + " -> " + Math.round(after / MB) + " MB in use"
+				+ (count > 0 ? ", released " + count + " map libraries (" + areas.join(", ") + ")" : ", no old maps to free")
+				+ ", " + passes + " collection(s), next window " + WINDOWS[step] + " floors");
+		if (over && !overReported) {
+			overReported = true;
+			ctx.log("memory limit: still above " + limitMB + " MB with only the current map kept; the rest is what the game itself holds (heroes, effects, menus). Choose a higher limit.");
+		}
+		return after;
+	}
+
+	/** Releases the art of areas unused for `window` floors (never the current/requested one); returns the count. */
+	function trim(window:Int):Int {
 		var count = 0;
+		lastAreas = [];
 		try {
 			var facade = ctx.core.facade;
 			var loading = facade == null ? null : facade.assetLoadingComponent;
@@ -73,7 +130,7 @@ class CacheTrim {
 				var area = areaOf(id);
 				if (area == null || area == current || area == requested)
 					continue;
-				if (used(lastUsed, area) >= generation - FLOORS_UNUSED)
+				if (used(lastUsed, area) >= generation - window)
 					continue;
 				drop.push(id);
 				if (areas.indexOf(area) < 0)
@@ -81,6 +138,7 @@ class CacheTrim {
 			}
 			if (drop.length == 0)
 				return 0;
+			lastAreas = areas;
 			dropCachedAssets(repository, drop);
 			for (id in drop) {
 				// Out of the shared registry first: if that fails nothing else is touched, and the game keeps finding
@@ -93,8 +151,6 @@ class CacheTrim {
 				count++;
 			}
 			released += count;
-			ctx.log("cache trim: released " + count + " dungeon art libraries of areas unused for " + FLOORS_UNUSED + "+ floors ("
-				+ areas.join(", ") + ")");
 		} catch (error:Dynamic) {
 			if (!reported) {
 				reported = true;
