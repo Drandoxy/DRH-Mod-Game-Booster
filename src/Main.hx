@@ -40,6 +40,8 @@ class Main extends Mod {
 	/** Memory in use right after the last cleanup: the next one runs only once 150 MB more has piled up. */
 	var cleanedAt = -1.;
 	var skipped = 0;
+	/** Releases the art of dungeon areas not used for a while when memory is high (see CacheTrim). */
+	var trim:CacheTrim;
 
 	override public function init(context:Context):Void {
 		ctx = context;
@@ -56,6 +58,12 @@ class Main extends Mod {
 		subscriptions.push(perfLog.onChange(setPerf));
 		booster.set(boost.value);
 		subscriptions.push(boost.onChange(booster.set));
+		trim = new CacheTrim(ctx);
+		var trimChoice = ctx.settings.choice("cacheTrim", "Free old map graphics when RAM use is",
+			"Farm for hours without going back to town: once the game uses more memory than this, the stored graphics of maps you have not played for 5 floors are freed. Maps you return to simply load again.",
+			CacheTrim.CHOICES, "1200");
+		trim.set(trimChoice.value);
+		subscriptions.push(trimChoice.onChange(trim.set));
 		ctx.overlay.addEventListener(Event.ENTER_FRAME, frame);
 	}
 
@@ -127,7 +135,9 @@ class Main extends Mod {
 
 	function safeCollect():Void {
 		var now = openfl.Lib.getTimer();
-		if (ctx.isActive("floor_sweep")) {
+		// With Floor Sweep on it does the memory cleanup; only the cache trim (if on) still waits for idle here.
+		var sweep = ctx.isActive("floor_sweep");
+		if (sweep && (trim == null || !trim.wanted(Gc.memInfo64(Gc.MEM_INFO_CURRENT)))) {
 			sweepDue = false;
 			return;
 		}
@@ -152,9 +162,12 @@ class Main extends Mod {
 			return;
 		sweepDue = false;
 		var before = Gc.memInfo64(Gc.MEM_INFO_CURRENT);
+		var trimmed = trim != null && trim.wanted(before) ? trim.trim() : 0;
+		if (sweep && trimmed == 0)
+			return;
 		// Little piled up since the last cleanup: skip it (it costs a short pause); the game's own minor
-		// collections keep up.
-		if (cleanedAt >= 0 && before - cleanedAt < 150 * 1048576) {
+		// collections keep up. After a trim the collection always runs, to actually free the released art.
+		if (trimmed == 0 && cleanedAt >= 0 && before - cleanedAt < 150 * 1048576) {
 			skipped++;
 			return;
 		}
@@ -162,6 +175,8 @@ class Main extends Mod {
 		Gc.run(true);
 		collections++;
 		cleanedAt = Gc.memInfo64(Gc.MEM_INFO_USAGE);
+		if (trimmed > 0)
+			ctx.log("cache trim freed: " + Math.round(before / 1048576) + " -> " + Math.round(cleanedAt / 1048576) + " MB in use");
 		if (collections <= 3 || collections % 20 == 0)
 			ctx.log("cleanup " + collections + " after loading (" + skipped + " skipped, little to free): " + Math.round(before / 1048576) + " -> " + Math.round(Gc.memInfo64(Gc.MEM_INFO_USAGE) / 1048576)
 				+ " MB in use, " + Math.round((haxe.Timer.stamp() - start) * 1000) + " ms");

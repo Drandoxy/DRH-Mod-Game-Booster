@@ -8,6 +8,7 @@ Boosts your FPS and stops memory build-up over long gaming sessions. No more res
 - **Memory cleanup:** similar to Floor Sweep, done differently: it waits until a floor or the town has finished loading and cleans only when enough has piled up, so it never gets in the way of loading or fights. It works on its own, and it gets along well with Floor Sweep: if you use Floor Sweep, Game Booster happily leaves this part to it.
 - **Leftover cleanup:** removes hidden leftovers and caches that keep piling up as you play, a nice extra next to Floor Sweep.
 - **FPS Booster** (Settings > Mods, on by default): makes skill effects and ultimates much lighter to draw, so big fights stay smooth. In tests the heaviest fights went from about 20-30 FPS to about 100 FPS. Turn it off for the full glow effects.
+- **Free old map graphics** (Settings > Mods, on by default above 1.2 GB): farm for hours without going back to town. The game keeps the graphics of every map you have played for the whole session; once it uses more memory than the limit you choose (1.0 to 2.0 GB, or Never), the graphics of maps you have not played for 5 floors are freed. Maps you return to simply load again, like the first time.
 - **Performance log** (Settings > Mods, off by default): one line a minute about how the game ran, handy for comparing or reporting lag. The README on GitHub explains how to read it.
 <!-- /drh:show -->
 

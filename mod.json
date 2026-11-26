@@ -1,8 +1,8 @@
 {
   "id": "game_booster",
   "name": "Game Booster",
-  "description": "Memory cleanup (like Floor Sweep, done differently), leftover cleanup and FPS Booster for smooth big fights.",
-  "version": "0.9.1",
+  "description": "Memory cleanup, leftover cleanup, freeing old map graphics, and FPS Booster for smooth big fights.",
+  "version": "0.9.4",
   "author": "Drandox",
   "api": "1.5.0",
   "drh": "18",
