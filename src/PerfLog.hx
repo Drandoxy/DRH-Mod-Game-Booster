@@ -9,8 +9,10 @@ import mods.api.Context;
  * - cpu: the game process's CPU time over the minute, in percent of one core (all its threads; can pass 100);
  * - main loop: the share of time the game's frame work (from the start of a frame to its end) keeps the main
  *   thread busy, the rest being drawing and waiting for the screen.
- * Then average FPS, 1% low FPS, the worst frame, hitches (frames over 50 ms), memory in use and the graphics
- * settings. Cheap: a few time stamps per frame, sorted once a minute.
+ * Then average FPS, 1% low FPS, the worst frame, hitches (frames over 50 ms), the Haxe heap and the graphics
+ * settings. FPS and hitches count only frames played (in town or on a floor): loading screens, where the game reads
+ * and prepares a map and long frames are expected, are reported apart as their time and their long frames.
+ * Cheap: a few time stamps per frame, sorted once a minute.
  */
 class PerfLog {
 	static inline final WINDOW_MS = 60000;
@@ -19,6 +21,8 @@ class PerfLog {
 	var last = -1.;
 	var started = -1.;
 	var frames:Array<Float> = [];
+	var loadingMs = 0.;
+	var loadingHitches = 0;
 	var cpuStart = -1.;
 	var frameBegin = -1.;
 	var busy = 0.;
@@ -56,6 +60,8 @@ class PerfLog {
 		last = -1;
 		started = -1;
 		frames = [];
+		loadingMs = 0;
+		loadingHitches = 0;
 		frameBegin = -1;
 		busy = 0;
 	}
@@ -65,8 +71,14 @@ class PerfLog {
 		if (last >= 0) {
 			var gap = now - last;
 			// A gap over 5 s is a minimised window or a debugger, not a frame.
-			if (gap < 5000)
-				frames.push(gap);
+			if (gap < 5000) {
+				if (loading()) {
+					loadingMs += gap;
+					if (gap > 50)
+						loadingHitches++;
+				} else
+					frames.push(gap);
+			}
 		}
 		last = now;
 		if (started < 0) {
@@ -78,6 +90,8 @@ class PerfLog {
 			report(now - started);
 			started = now;
 			frames = [];
+			loadingMs = 0;
+			loadingHitches = 0;
 			cpuStart = Sys.cpuTime();
 			busy = 0;
 		}
@@ -106,7 +120,16 @@ class PerfLog {
 		ctx.log("perf: " + Math.round(elapsed / 1000) + " s, cpu " + Math.round(cpu) + "% of a core, main loop " + Math.round(busy / elapsed * 100)
 			+ "% busy, " + round1(average) + " fps avg, 1% low " + round1(low) + " fps, worst "
 			+ Math.round(sorted[0]) + " ms, " + hitches + " hitches >50 ms, " + small + " small hitches 20-50 ms, " + Math.round(Gc.memInfo64(Gc.MEM_INFO_USAGE) / 1048576)
-			+ " MB in use, " + (status == null ? "" : status() + ", ") + place());
+			+ " MB heap, loading " + Math.round(loadingMs / 1000) + " s (" + loadingHitches + " long frames), " + (status == null ? "" : status() + ", ") + place());
+	}
+
+	/** Between maps: neither in town nor on a floor (a loading screen). */
+	function loading():Bool {
+		try {
+			return !ctx.state.inTown && ctx.state.floor == null;
+		} catch (error:Dynamic) {
+			return false;
+		}
 	}
 
 	function place():String {

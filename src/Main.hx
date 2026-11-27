@@ -47,8 +47,17 @@ class Main extends Mod {
 	/** Whether this floor's victory screen was already used for the memory limit (once per floor). */
 	var victoryDone = false;
 	var victoryReported = false;
+	/** A cleanup is owed and waits for this floor's victory screen or exit countdown (never in the fight). */
+	var cleanupPending = false;
 	/** How many ending screens were seen, for an occasional log line. */
 	var endings = 0;
+	/** Switches off the game's optional CPU-heavy extras (see PotatoMode). */
+	var potato:PotatoMode;
+	/** Test: OpenFL stage quality "low" (vector shapes and text smoothing in OpenFL's own layer only). */
+	/** Memory-limit moments skipped because less than 100 MB had piled up since the last collection. */
+	var limitSkipped = 0;
+	/** A collection must be able to free at least this much to be worth its pause. */
+	static inline final MIN_TO_FREE = 100 * 1048576.0;
 
 	override public function init(context:Context):Void {
 		ctx = context;
@@ -74,10 +83,16 @@ class Main extends Mod {
 		subscriptions.push(boost.onChange(booster.set));
 		trim = new CacheTrim(ctx);
 		var trimChoice = ctx.settings.choice("cacheTrim", "Free old map graphics at",
-			"Farm for hours without going back to town: memory is kept under this limit by freeing the stored graphics of maps you are not playing, oldest first, after loading, on the victory screen or the exit countdown (never mid-fight). Maps you return to simply load again.",
+			"Farm for hours without going back to town: the game's Haxe heap (the memory of its code, about half of what Task Manager shows for the game) is kept under this limit by freeing the stored graphics of maps you are not playing, oldest first, after loading, on the victory screen or the exit countdown (never mid-fight). Maps you return to simply load again.",
 			CacheTrim.CHOICES, "1200");
 		trim.set(trimChoice.value);
 		subscriptions.push(trimChoice.onChange(trim.set));
+		potato = new PotatoMode(ctx);
+		var potatoFlag = ctx.settings.flag("potatoMode", "Lighter scenery",
+			"More FPS: hides decorative scenery in dungeons (grass, bushes, bricks, burn marks), freezes looping background animations such as arena crowds and torches, and turns off town animations, the ultimate background fade, pickup pop animations and animated rarity backgrounds. Damage numbers, health bars and skills stay.",
+			true);
+		potato.set(potatoFlag.value);
+		subscriptions.push(potatoFlag.onChange(potato.set));
 		ctx.overlay.addEventListener(Event.ENTER_FRAME, frame);
 	}
 
@@ -110,6 +125,7 @@ class Main extends Mod {
 			perf.frame();
 		}
 		booster.tick();
+		potato.tick();
 		if (sweepDue)
 			safeCollect();
 		else
@@ -157,7 +173,10 @@ class Main extends Mod {
 	 * collection starts as soon as it appears; used once per floor.
 	 */
 	function checkVictory():Void {
-		if (floor == null || victoryDone || trim == null || trim.limit() <= 0)
+		if (floor == null || victoryDone)
+			return;
+		var limitOn = trim != null && trim.limit() > 0;
+		if (!limitOn && !cleanupPending)
 			return;
 		var screen = endingScreen();
 		if (screen == null)
@@ -165,17 +184,43 @@ class Main extends Mod {
 		victoryDone = true;
 		endings++;
 		var usage = Gc.memInfo64(Gc.MEM_INFO_USAGE);
-		var over = trim.wanted(usage);
-		if (!over && (endings <= 3 || endings % 50 == 0))
-			ctx.log("memory limit: " + screen + " seen (" + endings + " so far), " + Math.round(usage / 1048576) + " MB in use, under the limit");
-		if (over)
-			cleanedAt = trim.fit(usage, collectNow, screen);
+		var over = limitOn && trim.wanted(usage);
+		if (limitOn && !over && (endings <= 3 || endings % 50 == 0))
+			ctx.log("memory limit: " + screen + " seen (" + endings + " so far), " + Math.round(usage / 1048576) + " MB heap, under the limit");
+		if (over) {
+			cleanupPending = false;
+			fitLimit(usage, screen);
+			return;
+		}
+		if (cleanupPending) {
+			cleanupPending = false;
+			cleanup(usage, screen);
+		}
+	}
+
+	/**
+	 * The memory limit's work at a quiet moment. A full collection is a short pause that grows with what the game
+	 * holds, so it runs only when at least 100 MB has piled up since the last one; below that the game holds the
+	 * memory itself (more than the limit can bring down) and collecting would free almost nothing.
+	 */
+	function fitLimit(usage:Float, where:String):Void {
+		if (cleanedAt < 0 || usage - cleanedAt >= MIN_TO_FREE) {
+			cleanedAt = trim.fit(usage, collectNow, where);
+			return;
+		}
+		trim.fit(usage, null, where);
+		limitSkipped++;
+		if (limitSkipped <= 3 || limitSkipped % 50 == 0)
+			ctx.log("memory limit: " + where + ", " + Math.round(usage / 1048576) + " MB heap, " + Math.round((usage - cleanedAt) / 1048576)
+				+ " MB more than after the last collection, skipped (less than 100 MB to free; " + limitSkipped + " skipped so far)");
 	}
 
 	/** "victory screen" or "floor countdown" while one shows, else null. */
 	function endingScreen():String {
 		try {
-			var game:distributedObjects.DistributedDungeonFloor = @:privateAccess floor.floor;
+			var facade = ctx.core.facade;
+			var object = facade == null ? null : facade.gameObjectManager.getReferenceFromId(floor.id);
+			var game:distributedObjects.DistributedDungeonFloor = Std.isOfType(object, distributedObjects.DistributedDungeonFloor) ? cast object : null;
 			var gui:dr_floor.FloorEndingGui = game == null ? null : @:privateAccess game.mFloorEndingGui;
 			if (gui == null)
 				return null;
@@ -231,13 +276,27 @@ class Main extends Mod {
 			return;
 		sweepDue = false;
 		var before = Gc.memInfo64(Gc.MEM_INFO_USAGE);
+		// In a dungeon the second after loading is already the fight (measured: about 100 ms pauses there). The
+		// cleanup and the memory limit wait for the floor's victory screen or exit countdown instead, where the
+		// game waits anyway. Town has no fight, so it is cleaned right here.
+		if (floor != null) {
+			cleanupPending = !sweep;
+			if (trim != null && trim.wanted(before))
+				cleanupPending = true;
+			return;
+		}
 		// Above the limit: old maps are freed and collected right here (fit runs the collections).
 		if (trim != null && trim.wanted(before)) {
-			cleanedAt = trim.fit(before, collectNow, "after loading");
+			fitLimit(before, "after loading");
 			return;
 		}
 		if (sweep)
 			return;
+		cleanup(before, "after loading");
+	}
+
+	/** The normal cleanup: a full collection, skipped when little has piled up since the last one. */
+	function cleanup(before:Float, where:String):Void {
 		// Little piled up since the last cleanup: skip it (it costs a short pause); the game's own minor
 		// collections keep up.
 		if (cleanedAt >= 0 && before - cleanedAt < 150 * 1048576) {
@@ -249,13 +308,15 @@ class Main extends Mod {
 		collections++;
 		cleanedAt = Gc.memInfo64(Gc.MEM_INFO_USAGE);
 		if (collections <= 3 || collections % 20 == 0)
-			ctx.log("cleanup " + collections + " after loading (" + skipped + " skipped, little to free): " + Math.round(before / 1048576) + " -> " + Math.round(Gc.memInfo64(Gc.MEM_INFO_USAGE) / 1048576)
-				+ " MB in use, " + Math.round((haxe.Timer.stamp() - start) * 1000) + " ms");
+			ctx.log("cleanup " + collections + " (" + where + ", " + skipped + " skipped, little to free): " + Math.round(before / 1048576) + " -> "
+				+ Math.round(cleanedAt / 1048576) + " MB heap, " + Math.round((haxe.Timer.stamp() - start) * 1000) + " ms");
 	}
 
 	override public function dispose():Void {
 		if (booster != null)
 			booster.dispose();
+		if (potato != null)
+			potato.dispose();
 		if (perfAttached != null) {
 			perf.detach(perfAttached);
 		}
