@@ -25,12 +25,12 @@ import mods.api.Context;
 class CacheTrim {
 	public static final CHOICES:Array<Dynamic> = [
 		{value: "off", label: "Never"},
-		{value: "1000", label: "1.0 GB Haxe heap"},
-		{value: "1200", label: "1.2 GB Haxe heap"},
-		{value: "1400", label: "1.4 GB Haxe heap"},
-		{value: "1600", label: "1.6 GB Haxe heap"},
-		{value: "1800", label: "1.8 GB Haxe heap"},
-		{value: "2000", label: "2.0 GB Haxe heap"}
+		{value: "1000", label: "1.0 GB"},
+		{value: "1200", label: "1.2 GB"},
+		{value: "1400", label: "1.4 GB"},
+		{value: "1600", label: "1.6 GB"},
+		{value: "1800", label: "1.8 GB"},
+		{value: "2000", label: "2.0 GB"}
 	];
 	/** Floors an area must have gone unused before it is released, longest first; 0 = every area but the current one. */
 	static final WINDOWS = [10, 5, 2, 0];

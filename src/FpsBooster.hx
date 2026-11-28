@@ -92,16 +92,23 @@ class FpsBooster {
 		}
 	}
 
+	/**
+	 * Hidden objects are skipped: they are not drawn, so a glow on them costs nothing, and the next check (a second
+	 * later) catches it once it shows. Text checks run only for containers and for objects that carry a filter.
+	 */
 	function walk(node:starling.display.DisplayObject):Void {
-		if (isText(node))
+		if (!node.visible)
 			return;
-		if (node.filter != null && !holdsText(node))
-			strip(node);
 		if (Std.isOfType(node, starling.display.DisplayObjectContainer)) {
+			if (isText(node))
+				return;
+			if (node.filter != null && !holdsText(node))
+				strip(node);
 			var container:starling.display.DisplayObjectContainer = cast node;
 			for (i in 0...container.numChildren)
 				walk(container.getChildAt(i));
-		}
+		} else if (node.filter != null && !isText(node))
+			strip(node);
 	}
 
 	/**

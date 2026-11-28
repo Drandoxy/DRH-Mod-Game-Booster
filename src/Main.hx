@@ -31,6 +31,8 @@ class Main extends Mod {
 	var sweepDue = false;
 	var dueAt = 0;
 	var idleSince = -1;
+	/** The rest of the frame work runs ten times a second: each call costs a little in every frame otherwise. */
+	var nextWork = 0;
 	var collections = 0;
 	var booster:FpsBooster;
 	var perf:PerfLog;
@@ -72,25 +74,40 @@ class Main extends Mod {
 		}));
 		booster = new FpsBooster(ctx);
 		var boost = ctx.settings.flag("fpsBooster", "FPS Booster",
-			"Much more FPS in fights: skill effects and ultimates are drawn without their glow, blur and shadow layers. Text stays as it is.", true);
+			"Skill effects drawn without glow, blur and shadow.", true);
 		perf = new PerfLog(ctx);
 		perf.status = booster.status;
 		var perfLog = ctx.settings.flag("perfLog", "Performance log",
-			"Writes one line a minute to the game log (CPU, FPS, hitches, memory), to compare settings or send to a friend.", false);
+			"Writes FPS, CPU and memory to the log each minute.", false);
 		setPerf(perfLog.value);
 		subscriptions.push(perfLog.onChange(setPerf));
 		booster.set(boost.value);
 		subscriptions.push(boost.onChange(booster.set));
 		trim = new CacheTrim(ctx);
 		var trimChoice = ctx.settings.choice("cacheTrim", "Free old map graphics at",
-			"Farm for hours without going back to town: the game's Haxe heap (the memory of its code, about half of what Task Manager shows for the game) is kept under this limit by freeing the stored graphics of maps you are not playing, oldest first, after loading, on the victory screen or the exit countdown (never mid-fight). Maps you return to simply load again.",
+			"Frees old map graphics when Haxe heap passes this.",
 			CacheTrim.CHOICES, "1200");
 		trim.set(trimChoice.value);
 		subscriptions.push(trimChoice.onChange(trim.set));
 		potato = new PotatoMode(ctx);
 		var potatoFlag = ctx.settings.flag("potatoMode", "Lighter scenery",
-			"More FPS: hides decorative scenery in dungeons (grass, bushes, bricks, burn marks), freezes looping background animations such as arena crowds and torches, and turns off town animations, the ultimate background fade, pickup pop animations and animated rarity backgrounds. Damage numbers, health bars and skills stay.",
+			"Hides decorations, turns off extra UI animations.",
 			true);
+		var freezeFlag = ctx.settings.flag("freezeAnimations", "Freeze background animations",
+			"Stops crowds, torches and banners in dungeons.",
+			true);
+		potato.setFreeze(freezeFlag.value);
+		var shadowsFlag = ctx.settings.flag("hideShadows", "Hide shadows",
+			"Hides separate shadows, mostly under props.",
+			true);
+		potato.setShadows(shadowsFlag.value);
+		subscriptions.push(shadowsFlag.onChange(potato.setShadows));
+		var ultimatesFlag = ctx.settings.flag("lighterUltimates", "Lighter ultimates",
+			"Ultimates skip full-screen effects; damage stays.",
+			true);
+		potato.setUltimates(ultimatesFlag.value);
+		subscriptions.push(ultimatesFlag.onChange(potato.setUltimates));
+		subscriptions.push(freezeFlag.onChange(potato.setFreeze));
 		potato.set(potatoFlag.value);
 		subscriptions.push(potatoFlag.onChange(potato.set));
 		ctx.overlay.addEventListener(Event.ENTER_FRAME, frame);
@@ -124,6 +141,10 @@ class Main extends Mod {
 			}
 			perf.frame();
 		}
+		var now = openfl.Lib.getTimer();
+		if (now < nextWork)
+			return;
+		nextWork = now + 100;
 		booster.tick();
 		potato.tick();
 		if (sweepDue)
@@ -169,8 +190,8 @@ class Main extends Mod {
 	/**
 	 * The memory limit never collects during play (a collection is a short pause, felt as a stutter). Besides right
 	 * after loading, the only other moment is the floor's ending: the victory screen (while it plays the game waits
-	 * for the server) or the 5 second countdown after the exit door. Checked every frame (a few field reads) so the
-	 * collection starts as soon as it appears; used once per floor.
+	 * for the server) or the 5 second countdown after the exit door. Checked ten times a second (a few field reads),
+	 * so the collection starts as soon as it appears; used once per floor.
 	 */
 	function checkVictory():Void {
 		if (floor == null || victoryDone)

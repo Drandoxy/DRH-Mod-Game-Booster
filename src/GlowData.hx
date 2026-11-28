@@ -49,24 +49,31 @@ class GlowData {
 			scan();
 	}
 
+	/** The shared asset manager plus every floor bundle: effects can sit in a bundle that is not published yet. */
+	public static function managers(ctx:Context):Array<starling.extensions.animate.AnimAssetManager> {
+		var facade = ctx.core.facade;
+		var loading = facade == null ? null : facade.assetLoadingComponent;
+		var main = loading == null ? null : loading.mStarlingAssetManager;
+		if (main == null)
+			return [];
+		var result:Array<starling.extensions.animate.AnimAssetManager> = [main];
+		var bundles:Dynamic = @:privateAccess loading.mBundleManagers;
+		if (bundles != null)
+			for (key in Reflect.fields(bundles)) {
+				var bundle:Dynamic = Reflect.field(bundles, key);
+				if (bundle != null && Std.isOfType(bundle, starling.extensions.animate.AnimAssetManager)) {
+					var typed:starling.extensions.animate.AnimAssetManager = bundle;
+					result.push(typed);
+				}
+			}
+		return result;
+	}
+
 	function scan():Void {
 		try {
-			var facade = ctx.core.facade;
-			var loading = facade == null ? null : facade.assetLoadingComponent;
-			var main = loading == null ? null : loading.mStarlingAssetManager;
-			if (main == null)
+			var managers = GlowData.managers(ctx);
+			if (managers.length == 0)
 				return;
-			// The shared manager plus every floor bundle: effects can sit in a bundle that is not published yet.
-			var managers:Array<starling.extensions.animate.AnimAssetManager> = [main];
-			var bundles:Dynamic = @:privateAccess loading.mBundleManagers;
-			if (bundles != null)
-				for (key in Reflect.fields(bundles)) {
-					var bundle:Dynamic = Reflect.field(bundles, key);
-					if (bundle != null && Std.isOfType(bundle, starling.extensions.animate.AnimAssetManager)) {
-						var typed:starling.extensions.animate.AnimAssetManager = bundle;
-						managers.push(typed);
-					}
-				}
 			var loaded = new haxe.ds.ObjectMap<AnimationAtlas, Bool>();
 			var before = removed;
 			var fresh = 0;

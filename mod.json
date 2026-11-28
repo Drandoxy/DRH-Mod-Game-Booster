@@ -2,10 +2,10 @@
   "id": "game_booster",
   "name": "Game Booster",
   "description": "Cleans memory, frees old map graphics, and boosts FPS with FPS Booster and lighter scenery.",
-  "version": "0.9.23",
+  "version": "0.9.24",
   "author": "Drandox",
   "api": "1.5.0",
-  "drh": "18",
+  "drh": "18-19",
   "entry": "Main",
   "uses": [
     "extends"
