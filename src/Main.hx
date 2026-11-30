@@ -55,7 +55,11 @@ class Main extends Mod {
 	var endings = 0;
 	/** Switches off the game's optional CPU-heavy extras (see PotatoMode). */
 	var potato:PotatoMode;
-	/** Test: OpenFL stage quality "low" (vector shapes and text smoothing in OpenFL's own layer only). */
+	/** Keeps the pickup pop off: it leaks HUD icon bakes (see PickupPopFix). */
+	var pickupPop:PickupPopFix;
+	var removedChildren:RemovedChildrenFix;
+	var orphanAttacks:OrphanAttackFix;
+	var nextRemovedCheck = 0;
 	/** Memory-limit moments skipped because less than 100 MB had piled up since the last collection. */
 	var limitSkipped = 0;
 	/** A collection must be able to free at least this much to be worth its pause. */
@@ -72,6 +76,10 @@ class Main extends Mod {
 			floor = null;
 			loaded();
 		}));
+		pickupPop = new PickupPopFix(ctx);
+		removedChildren = new RemovedChildrenFix(ctx);
+		orphanAttacks = new OrphanAttackFix(ctx);
+		pickupPop.apply();
 		booster = new FpsBooster(ctx);
 		var boost = ctx.settings.flag("fpsBooster", "FPS Booster",
 			"Skill effects drawn without glow, blur and shadow.", true);
@@ -91,7 +99,7 @@ class Main extends Mod {
 		subscriptions.push(trimChoice.onChange(trim.set));
 		potato = new PotatoMode(ctx);
 		var potatoFlag = ctx.settings.flag("potatoMode", "Lighter scenery",
-			"Hides decorations, turns off extra UI animations.",
+			"Turns off decorative town and UI animations.",
 			true);
 		var freezeFlag = ctx.settings.flag("freezeAnimations", "Freeze background animations",
 			"Stops crowds, torches and banners in dungeons.",
@@ -145,6 +153,12 @@ class Main extends Mod {
 		if (now < nextWork)
 			return;
 		nextWork = now + 100;
+		pickupPop.apply();
+		if (now >= nextRemovedCheck) {
+			nextRemovedCheck = now + 5000;
+			removedChildren.tick();
+			orphanAttacks.tick();
+		}
 		booster.tick();
 		potato.tick();
 		if (sweepDue)
@@ -338,6 +352,8 @@ class Main extends Mod {
 			booster.dispose();
 		if (potato != null)
 			potato.dispose();
+		if (pickupPop != null)
+			pickupPop.dispose();
 		if (perfAttached != null) {
 			perf.detach(perfAttached);
 		}

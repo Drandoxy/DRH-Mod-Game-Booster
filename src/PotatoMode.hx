@@ -10,27 +10,22 @@ import mods.api.Context;
  * Useful information (damage numbers, numbers on the health bars) is never touched: only scenery and animations.
  * - want-town-animations: the animated town scenery.
  * - want-buster-background-fade: the background fade during ultimates.
- * - want-pickup-ui-pop: the pop animation when picking things up.
+ * (The pickup pop is kept off by PickupPopFix whatever this setting is: it leaks memory.)
  * Rarity backgrounds stay: they show an item's rarity.
  *
- * Decorative scenery: the maps' "_DECO_" pieces (bushes, grass, bricks, burn marks: 281 kinds, placed hundreds of
- * times) are hidden in dungeons. Each one is its own picture, so it splits Starling's batches (a draw call each)
- * and is moved and culled every frame. Walls, floors, props that break and everything else stay. Checked every
- * 5 s in a dungeon (a short walk of the drawn tree), as map parts appear while moving; shown again when it is
- * switched off.
+ * Map pictures that do not move (decorations such as grass, rocks, ice patches and spiked pits) are never hidden:
+ * they cost little to draw and some of them show the player where the map is passable. Only animations are cut.
  */
 class PotatoMode {
 	static final FLAGS = [
 		"want-town-animations",
-		"want-buster-background-fade",
-		"want-pickup-ui-pop"
+		"want-buster-background-fade"
 	];
 
 	var ctx:Context;
 	var on = false;
 	var applied = false;
 	var before:Array<Bool> = [];
-	var hidden:Array<starling.display.DisplayObject> = [];
 	/** "Freeze background animations", its own switch: looping map animations stopped on their current frame. */
 	var freezeOn = false;
 	var frozen:Array<starling.extensions.animate.Animation> = [];
@@ -51,7 +46,6 @@ class PotatoMode {
 	var cutSteps:Array<Dynamic> = [];
 	var cutPlaces:Array<Int> = [];
 	var nextScan = 0.;
-	var hiddenTotal = 0;
 	var reported = 0;
 	var lastFloor:Dynamic = null;
 
@@ -165,7 +159,6 @@ class PotatoMode {
 
 	function newFloor():Void {
 		lastFloor = ctx.state.floor;
-		hidden = [];
 		frozen = [];
 		frozenSet = new haxe.ds.ObjectMap();
 		shadows = [];
@@ -275,7 +268,7 @@ class PotatoMode {
 		if ((freezeOn || shadowsOn) && watched == null)
 			watch();
 		shadowData.tick();
-		if (!on && !freezeOn && !shadowsOn)
+		if (!freezeOn && !shadowsOn)
 			return;
 		if (ctx.state.floor == null)
 			return;
@@ -290,19 +283,15 @@ class PotatoMode {
 			var stage = starlingStage();
 			if (stage == null)
 				return;
-			var before = hidden.length;
 			var beforeFrozen = frozen.length;
 			walk(stage, 0);
-			var added = hidden.length - before;
 			var stopped = frozen.length - beforeFrozen;
-			hiddenTotal += added;
 			stopped += early;
 			early = 0;
 			frozenTotal += stopped;
-			if ((added > 0 || stopped > 0) && (reported < 3 || reported % 50 == 0))
-				ctx.log("scenery: hid " + added + " decorative pieces, froze " + stopped + " background animations (" + hiddenTotal + " hidden, "
-					+ frozenTotal + " frozen so far)");
-			if (added > 0 || stopped > 0)
+			if (stopped > 0 && (reported < 3 || reported % 50 == 0))
+				ctx.log("scenery: froze " + stopped + " background animations (" + frozenTotal + " frozen so far)");
+			if (stopped > 0)
 				reported++;
 		} catch (error:Dynamic) {
 			nextScan = now + 60;
@@ -330,11 +319,6 @@ class PotatoMode {
 			shadows.push(node);
 			return;
 		}
-		if (on && node.visible && node.name != null && node.name.indexOf("_DECO_") >= 0) {
-			node.visible = false;
-			hidden.push(node);
-			return;
-		}
 		if (Std.isOfType(node, starling.display.DisplayObjectContainer)) {
 			var container:starling.display.DisplayObjectContainer = cast node;
 			for (i in 0...container.numChildren)
@@ -348,13 +332,6 @@ class PotatoMode {
 				animation.play();
 		frozen = [];
 		frozenSet = new haxe.ds.ObjectMap();
-	}
-
-	function showDeco():Void {
-		for (node in hidden)
-			if (node != null)
-				node.visible = true;
-		hidden = [];
 	}
 
 	function apply():Void {
@@ -373,7 +350,6 @@ class PotatoMode {
 				for (i in 0...FLAGS.length)
 					flags.setFlagOverrideValue(FLAGS[i], before[i]);
 				applied = false;
-				showDeco();
 				ctx.log("Lighter scenery off: game extras restored");
 			}
 		} catch (error:Dynamic) {
