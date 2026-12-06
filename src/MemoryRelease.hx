@@ -15,6 +15,11 @@ import openfl.display.DisplayObjectContainer;
  * empty heap blocks go back to Windows (Gc.compact). Checked once a second (one memory read). Same code in Game
  * Booster and Chest Hunter; with both on, Game Booster does it.
  *
+ * The release runs only when the game is quiet (the heap has not changed for 10 seconds). A forced collection while
+ * server replies are in flight crashed the game (access violation) twice: mid run after 48 compactions, and 0.3 s
+ * after a plain Gc.run(true). During a chest run the game's own collector is left alone; the release follows once
+ * the run has ended.
+ *
  * Removed pictures: OpenFL keeps every child removed from a container in a list and frees it only when that
  * container is drawn. The inventory swaps its pictures (weapons, heroes, power-ups) on every server reply, also in
  * hidden panels that are never drawn, so a long chest run left thousands of old pictures behind. The worst pile is in
@@ -26,6 +31,9 @@ import openfl.display.DisplayObjectContainer;
 class MemoryRelease {
 	static inline final MB = 1048576.0;
 	static inline final GROWTH = 300 * 1048576.0;
+	/** A heap change smaller than this in one second counts as quiet. */
+	static inline final QUIET_CHANGE = 16 * 1048576.0;
+	static inline final QUIET_SECONDS = 10.0;
 
 	var ctx:Context;
 	var next = 0.0;
@@ -38,6 +46,9 @@ class MemoryRelease {
 	var sweptTotal = 0;
 	/** Reused list of containers to visit (empty between sweeps), so a sweep makes no garbage. */
 	var stack:Array<DisplayObjectContainer> = [];
+	/** Last heap reading and when it last changed noticeably (the game was busy). */
+	var lastUsage = -1.0;
+	var busyAt = 0.0;
 
 	public function new(ctx:Context) {
 		this.ctx = ctx;
@@ -56,11 +67,14 @@ class MemoryRelease {
 			if (facade == null || facade.mainStateMachine == null || facade.mainStateMachine.currentStateName != "TownState")
 				return;
 			var usage = Gc.memInfo64(Gc.MEM_INFO_USAGE);
+			if (lastUsage < 0 || Math.abs(usage - lastUsage) > QUIET_CHANGE)
+				busyAt = now;
+			lastUsage = usage;
 			if (live < 0 || usage < live) {
 				live = usage;
 				return;
 			}
-			if (usage - live >= GROWTH)
+			if (usage - live >= GROWTH && now - busyAt >= QUIET_SECONDS)
 				release(usage);
 		} catch (error:Dynamic) {
 			failed = true;
