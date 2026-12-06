@@ -25,6 +25,7 @@ import openfl.events.Event;
 class Main extends Mod {
 	var ctx:Context;
 	var subscriptions:Array<Subscription> = [];
+	var memoryRelease:MemoryRelease;
 	var due = false;
 	var cleared = 0;
 	var sweeps = 0;
@@ -118,6 +119,7 @@ class Main extends Mod {
 		subscriptions.push(freezeFlag.onChange(potato.setFreeze));
 		potato.set(potatoFlag.value);
 		subscriptions.push(potatoFlag.onChange(potato.set));
+		memoryRelease = new MemoryRelease(ctx);
 		ctx.overlay.addEventListener(Event.ENTER_FRAME, frame);
 	}
 
@@ -153,6 +155,7 @@ class Main extends Mod {
 		if (now < nextWork)
 			return;
 		nextWork = now + 100;
+		memoryRelease.tick(now / 1000);
 		pickupPop.apply();
 		if (now >= nextRemovedCheck) {
 			nextRemovedCheck = now + 5000;
